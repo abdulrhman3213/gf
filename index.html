@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Clinical Skills Tracker</title>
+    
+    <link rel="manifest" href="./manifest.json">
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <meta name="theme-color" content="#2563eb">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Skills Tracker">
+    <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/3209/3209074.png">
+    <link rel="icon" type="image/png" href="https://cdn-icons-png.flaticon.com/512/3209/3209074.png">
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8fafc;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            overflow-x: hidden;
+        }
+        .animate-in { animation: fadeIn 0.2s ease-out forwards; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 10px; }
+        ::-webkit-scrollbar-track { background-color: transparent; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // -------------------------------------------------------------------
+        // 🚀 SMART ICON COMPONENT (Prevents crashes with Lucide)
+        // -------------------------------------------------------------------
+        const Icon = ({ name, className, size = 24, onClick }) => {
+            const spanRef = useRef(null);
+            useEffect(() => {
+                if (spanRef.current && window.lucide) {
+                    spanRef.current.innerHTML = `<i data-lucide="${name}" class="${className || ''}" style="width: ${size}px; height: ${size}px;"></i>`;
+                    window.lucide.createIcons({ root: spanRef.current });
+                }
+            }, [name, className, size]);
+            return <span ref={spanRef} onClick={onClick} style={{ display: 'inline-flex', cursor: onClick ? 'pointer' : 'default', alignItems: 'center', justifyContent: 'center' }}></span>;
+        };
+
+        const App = () => {
+            const [skills, setSkills] = useState([]);
+            const [newSkillTitle, setNewSkillTitle] = useState('');
+            const [selectedSkillId, setSelectedSkillId] = useState(null);
+            const [isDragging, setIsDragging] = useState(false);
+            const [previewItem, setPreviewItem] = useState(null);
+            const [error, setError] = useState('');
+            const [isAddingNote, setIsAddingNote] = useState(false);
+            const [hasNoteContent, setHasNoteContent] = useState(false);
+
+            const fileInputRef = useRef(null);
+            const noteRef = useRef(null);
+            const selectedSkill = skills.find(s => s.id === selectedSkillId);
+
+            // Load data
+            useEffect(() => {
+                const saved = localStorage.getItem('clinical_skills_v2');
+                if (saved) {
+                    setSkills(JSON.parse(saved));
+                }
+            }, []);
+
+            // Save data
+            useEffect(() => {
+                try {
+                    localStorage.setItem('clinical_skills_v2', JSON.stringify(skills));
+                } catch (e) {
+                    console.error("Storage limit reached", e);
+                    setError("Storage limit reached! Please delete some large files.");
+                }
+            }, [skills]);
+
+            // Clear error after 3 seconds
+            useEffect(() => {
+                if (error) {
+                    const timer = setTimeout(() => setError(''), 3000);
+                    return () => clearTimeout(timer);
+                }
+            }, [error]);
+
+            const handleAddSkill = (e) => {
+                e.preventDefault();
+                if (!newSkillTitle.trim()) return;
+                
+                const newSkill = {
+                    id: crypto.randomUUID(),
+                    title: newSkillTitle.trim(),
+                    status: 'pending', // 'pending' | 'completed'
+                    contents: []
+                };
+                
+                setSkills([...skills, newSkill]);
+                setNewSkillTitle('');
+                setSelectedSkillId(newSkill.id);
+            };
+
+            const toggleSkillStatus = (id, currentStatus) => {
+                setSkills(skills.map(skill => 
+                    skill.id === id 
+                        ? { ...skill, status: currentStatus === 'pending' ? 'completed' : 'pending' } 
+                        : skill
+                ));
+            };
+
+            const deleteSkill = (id) => {
+                if (confirm("Are you sure you want to delete this skill and all its contents?")) {
+                    setSkills(skills.filter(skill => skill.id !== id));
+                    if (selectedSkillId === id) setSelectedSkillId(null);
+                }
+            };
+
+            const handleNotePaste = (e) => {
+                const items = e.clipboardData?.items;
+                if (!items) return;
+
+                let handledImage = false;
+                for (let i = 0; i < items.length; i++) {
+                    if (items[i].type.indexOf('image') !== -1) {
+                        const blob = items[i].getAsFile();
+                        if (!blob) continue;
+                        handledImage = true;
+                        
+                        const selection = window.getSelection();
+                        let range;
+                        if (selection && selection.rangeCount > 0) {
+                            range = selection.getRangeAt(0).cloneRange();
+                        }
+
+                        const reader = new FileReader();
+                        reader.onload = (event) => {
+                            if (range) {
+                                selection.removeAllRanges();
+                                selection.addRange(range);
+                            }
+                            const imgTag = `<br><img src="${event.target.result}" style="max-width: 100%; border-radius: 8px; margin: 8px 0; max-height: 400px; object-fit: contain; display: block;" /><br>`;
+                            document.execCommand('insertHTML', false, imgTag);
+                            setHasNoteContent(true);
+                        };
+                        reader.readAsDataURL(blob);
+                    }
+                }
+                if (handledImage) {
+                    e.preventDefault(); 
+                }
+            };
+
+            const saveNote = () => {
+                const content = noteRef.current?.innerHTML || '';
+                if (!hasNoteContent) return;
+                
+                const newContent = {
+                    id: crypto.randomUUID(),
+                    name: `Note - ${new Date().toLocaleTimeString()}`,
+                    type: 'note',
+                    mimeType: 'text/html',
+                    data: content,
+                    size: new Blob([content]).size,
+                    timestamp: Date.now()
+                };
+                setSkills(prevSkills => prevSkills.map(skill => 
+                    skill.id === selectedSkillId 
+                        ? { ...skill, contents: [newContent, ...skill.contents] } 
+                        : skill
+                ));
+                setHasNoteContent(false);
+                setIsAddingNote(false);
+            };
+
+            const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB limit
+
+            const processFiles = useCallback((files) => {
+                if (!selectedSkillId) return;
+
+                const validFiles = Array.from(files).filter(file => {
+                    if (file.size > MAX_FILE_SIZE) {
+                        setError(`File ${file.name} is too large. Limit is 10MB.`);
+                        return false;
+                    }
+                    return true;
+                });
+
+                if (validFiles.length === 0) return;
+
+                Promise.all(validFiles.map(file => {
+                    return new Promise((resolve) => {
+                        const reader = new FileReader();
+                        reader.onload = (e) => {
+                            let type = 'file';
+                            if (file.type.startsWith('image/')) type = 'image';
+                            else if (file.type.startsWith('audio/')) type = 'audio';
+                            else if (file.type === 'text/html' || file.name.endsWith('.html')) type = 'html';
+
+                            resolve({
+                                id: crypto.randomUUID(),
+                                name: file.name || `Pasted-Item-${new Date().toLocaleTimeString()}`,
+                                type,
+                                mimeType: file.type || 'application/octet-stream',
+                                data: e.target.result, 
+                                size: file.size,
+                                timestamp: Date.now()
+                            });
+                        };
+                        reader.readAsDataURL(file);
+                    });
+                })).then(newContents => {
+                    setSkills(prevSkills => prevSkills.map(skill => 
+                        skill.id === selectedSkillId 
+                            ? { ...skill, contents: [...newContents, ...skill.contents] } 
+                            : skill
+                    ));
+                });
+            }, [selectedSkillId]);
+
+            // Handle Global Paste
+            useEffect(() => {
+                const handlePaste = (e) => {
+                    if (!selectedSkillId) return;
+                    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
+
+                    const items = e.clipboardData.items;
+                    const files = [];
+                    for (let i = 0; i < items.length; i++) {
+                        if (items[i].kind === 'file') {
+                            files.push(items[i].getAsFile());
+                        }
+                    }
+                    if (files.length > 0) {
+                        processFiles(files);
+                    }
+                };
+
+                window.addEventListener('paste', handlePaste);
+                return () => window.removeEventListener('paste', handlePaste);
+            }, [selectedSkillId, processFiles]);
+
+            const onDragOver = (e) => {
+                e.preventDefault();
+                setIsDragging(true);
+            };
+
+            const onDragLeave = () => {
+                setIsDragging(false);
+            };
+
+            const onDrop = (e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    processFiles(e.dataTransfer.files);
+                }
+            };
+
+            const deleteContent = (skillId, contentId) => {
+                if(confirm("Delete this attachment?")) {
+                    setSkills(skills.map(skill => 
+                        skill.id === skillId 
+                            ? { ...skill, contents: skill.contents.filter(c => c.id !== contentId) } 
+                            : skill
+                    ));
+                    if (previewItem && previewItem.id === contentId) {
+                        setPreviewItem(null);
+                    }
+                }
+            };
+
+            const formatBytes = (bytes) => {
+                if (!bytes) return '0 B';
+                const k = 1024;
+                const sizes = ['B', 'KB', 'MB', 'GB'];
+                const i = Math.floor(Math.log(bytes) / Math.log(k));
+                return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+            };
+
+            return (
+                <div className="flex h-screen bg-slate-50 font-sans text-slate-800" dir="ltr">
+                    
+                    {/* Sidebar: Skills List */}
+                    <div className="w-80 bg-white border-r border-slate-200 flex flex-col shadow-sm z-10 shrink-0">
+                        <div className="p-5 border-b border-slate-100 bg-slate-50/50">
+                            <h1 className="text-xl font-bold text-slate-800 flex items-center gap-2">
+                                <Icon name="check-circle-2" className="text-blue-600" />
+                                Clinical Tracker
+                            </h1>
+                            <p className="text-sm text-slate-500 mt-1">Manage examinations & skills</p>
+                        </div>
+
+                        <div className="p-4 border-b border-slate-100">
+                            <form onSubmit={handleAddSkill} className="flex gap-2">
+                                <input
+                                    type="text"
+                                    value={newSkillTitle}
+                                    onChange={(e) => setNewSkillTitle(e.target.value)}
+                                    placeholder="Add new skill/exam..."
+                                    className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
+                                />
+                                <button 
+                                    type="submit"
+                                    disabled={!newSkillTitle.trim()}
+                                    className="p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                                >
+                                    <Icon name="plus" size={20} />
+                                </button>
+                            </form>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                            {skills.length === 0 ? (
+                                <div className="text-center p-6 text-slate-400 text-sm animate-in">
+                                    No skills added yet. Create one above to get started.
+                                </div>
+                            ) : (
+                                skills.map(skill => (
+                                    <div 
+                                        key={skill.id}
+                                        onClick={() => setSelectedSkillId(skill.id)}
+                                        className={`flex items-center p-3 rounded-xl cursor-pointer border transition-all ${
+                                            selectedSkillId === skill.id 
+                                                ? 'bg-blue-50 border-blue-200 shadow-sm' 
+                                                : 'bg-white border-transparent hover:border-slate-200 hover:bg-slate-50'
+                                        }`}
+                                    >
+                                        <button 
+                                            onClick={(e) => { e.stopPropagation(); toggleSkillStatus(skill.id, skill.status); }}
+                                            className="mr-3 text-slate-400 hover:text-blue-600 transition-colors"
+                                        >
+                                            {skill.status === 'completed' 
+                                                ? <Icon name="check-circle-2" size={22} className="text-green-500" /> 
+                                                : <Icon name="circle" size={22} />
+                                            }
+                                        </button>
+                                        <div className="flex-1 min-w-0">
+                                            <p className={`text-sm font-medium truncate ${skill.status === 'completed' ? 'text-slate-500 line-through' : 'text-slate-800'}`}>
+                                                {skill.title}
+                                            </p>
+                                            <p className="text-xs text-slate-400 mt-0.5">
+                                                {skill.contents?.length || 0} attachments
+                                            </p>
+                                        </div>
+                                        <button 
+                                            onClick={(e) => { e.stopPropagation(); deleteSkill(skill.id); }}
+                                            className="p-1.5 text-slate-400 hover:text-red-500 rounded-md hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-all ml-1"
+                                        >
+                                            <Icon name="trash-2" size={16} />
+                                        </button>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Main Content Area */}
+                    <div className="flex-1 flex flex-col relative bg-slate-50 overflow-hidden">
+                        
+                        {/* Error Toast */}
+                        {error && (
+                            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 bg-red-500 text-white px-4 py-2 rounded-lg shadow-lg flex items-center gap-2 animate-in">
+                                <Icon name="x" size={16} />
+                                <span className="text-sm font-medium">{error}</span>
+                            </div>
+                        )}
+
+                        {selectedSkill ? (
+                            <div 
+                                className={`flex-1 flex flex-col h-full transition-colors ${isDragging ? 'bg-blue-50/50' : ''}`}
+                                onDragOver={onDragOver}
+                                onDragLeave={onDragLeave}
+                                onDrop={onDrop}
+                            >
+                                {/* Drag Overlay */}
+                                {isDragging && (
+                                    <div className="absolute inset-0 z-40 flex items-center justify-center bg-blue-500/10 backdrop-blur-sm border-4 border-blue-500 border-dashed m-4 rounded-2xl animate-in">
+                                        <div className="bg-white p-8 rounded-2xl shadow-xl flex flex-col items-center pointer-events-none">
+                                            <Icon name="upload" size={48} className="text-blue-500 mb-4 animate-bounce" />
+                                            <h2 className="text-2xl font-bold text-slate-800">Drop files to attach</h2>
+                                            <p className="text-slate-500 mt-2">Images, PDFs, HTML, and more...</p>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Header */}
+                                <div className="bg-white border-b border-slate-200 px-8 py-6 flex items-center justify-between shrink-0">
+                                    <div>
+                                        <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-3">
+                                            {selectedSkill.title}
+                                            {selectedSkill.status === 'completed' && (
+                                                <span className="bg-green-100 text-green-700 text-xs px-2.5 py-1 rounded-full font-medium flex items-center gap-1 animate-in">
+                                                    <Icon name="check-circle-2" size={14} /> Completed
+                                                </span>
+                                            )}
+                                        </h2>
+                                        <p className="text-slate-500 text-sm mt-1">
+                                            Add exam notes, upload reference images, or paste materials directly.
+                                        </p>
+                                    </div>
+
+                                    <div className="flex gap-3">
+                                        <button 
+                                            onClick={() => setIsAddingNote(true)}
+                                            className="flex items-center gap-2 bg-white border border-slate-300 text-slate-700 px-4 py-2 rounded-lg hover:bg-slate-50 transition-colors shadow-sm font-medium text-sm"
+                                        >
+                                            <Icon name="pen-line" size={18} /> Add Note
+                                        </button>
+                                        <input 
+                                            type="file" 
+                                            multiple 
+                                            className="hidden" 
+                                            ref={fileInputRef}
+                                            onChange={(e) => processFiles(e.target.files)}
+                                        />
+                                        <button 
+                                            onClick={() => fileInputRef.current?.click()}
+                                            className="flex items-center gap-2 bg-white border border-slate-300 text-slate-700 px-4 py-2 rounded-lg hover:bg-slate-50 transition-colors shadow-sm font-medium text-sm"
+                                        >
+                                            <Icon name="paperclip" size={18} /> Attach Files
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* Hint Banner */}
+                                <div className="bg-blue-50 text-blue-800 px-8 py-3 text-sm flex items-center gap-2 border-b border-blue-100 shrink-0">
+                                    <Icon name="image" size={16} className="text-blue-500" />
+                                    <span><strong>Pro tip:</strong> You can paste images or files anywhere on this screen using <kbd className="bg-white border border-blue-200 px-1.5 py-0.5 rounded text-xs font-mono text-blue-600">Ctrl+V</kbd> or <kbd className="bg-white border border-blue-200 px-1.5 py-0.5 rounded text-xs font-mono text-blue-600">Cmd+V</kbd>.</span>
+                                </div>
+
+                                {/* Note Input Area */}
+                                {isAddingNote && (
+                                    <div className="px-8 py-4 bg-yellow-50/50 border-b border-yellow-100 animate-in shrink-0">
+                                        <div
+                                            ref={noteRef}
+                                            contentEditable
+                                            onInput={(e) => setHasNoteContent(!!e.currentTarget.textContent.trim() || !!e.currentTarget.querySelector('img'))}
+                                            onPaste={handleNotePaste}
+                                            data-placeholder="Type your notes here or paste images directly..."
+                                            className="w-full p-4 border border-yellow-200 rounded-lg shadow-sm focus:outline-none focus:ring-2 focus:ring-yellow-400 bg-white min-h-[120px] max-h-[400px] overflow-y-auto text-sm text-slate-700 empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400 cursor-text"
+                                        />
+                                        <div className="flex justify-end gap-2 mt-3">
+                                            <button 
+                                                onClick={() => { setIsAddingNote(false); setHasNoteContent(false); }}
+                                                className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button 
+                                                onClick={saveNote}
+                                                disabled={!hasNoteContent}
+                                                className="px-4 py-2 text-sm font-medium bg-yellow-500 text-white rounded-lg hover:bg-yellow-600 disabled:opacity-50 transition-colors"
+                                            >
+                                                Save Note
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Content List */}
+                                <div className="flex-1 overflow-y-auto p-8 custom-scrollbar">
+                                    {selectedSkill.contents?.length === 0 ? (
+                                        <div className="h-full flex flex-col items-center justify-center text-slate-400 animate-in">
+                                            <div className="w-24 h-24 mb-6 rounded-full bg-slate-100 flex items-center justify-center">
+                                                <Icon name="file" size={40} className="text-slate-300" />
+                                            </div>
+                                            <h3 className="text-lg font-medium text-slate-700 mb-2">No attachments yet</h3>
+                                            <p className="max-w-sm text-center text-sm leading-relaxed">
+                                                Drag and drop files here, use the attach button, or simply paste an image from your clipboard to add materials for this clinical skill.
+                                            </p>
+                                        </div>
+                                    ) : (
+                                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+                                            {selectedSkill.contents.map(content => (
+                                                <div key={content.id} className="bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition-shadow overflow-hidden group flex flex-col animate-in">
+                                                    
+                                                    {/* Thumbnail Area based on type */}
+                                                    <div className="h-48 bg-slate-100 flex items-center justify-center border-b border-slate-100 relative overflow-hidden">
+                                                        {content.type === 'image' && (
+                                                            <img src={content.data} alt={content.name} className="w-full h-full object-cover" />
+                                                        )}
+                                                        {content.type === 'audio' && (
+                                                            <div className="w-full h-full flex flex-col items-center justify-center text-purple-500 bg-purple-50">
+                                                                <Icon name="music" size={48} />
+                                                                <span className="mt-2 text-sm font-medium text-purple-700">Audio Recording</span>
+                                                            </div>
+                                                        )}
+                                                        {content.type === 'note' && (
+                                                            <div className="w-full h-full p-4 bg-yellow-50 border-b border-yellow-100 relative overflow-hidden">
+                                                                <div 
+                                                                    className="text-slate-700 text-sm font-sans [&_img]:max-h-16 [&_img]:max-w-full [&_img]:object-contain [&_img]:inline-block overflow-hidden" 
+                                                                    style={{ display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical' }}
+                                                                    dangerouslySetInnerHTML={{ __html: content.data }} 
+                                                                />
+                                                                <div className="absolute bottom-0 left-0 right-0 h-12 bg-gradient-to-t from-yellow-50 to-transparent pointer-events-none" />
+                                                            </div>
+                                                        )}
+                                                        {content.type === 'html' && (
+                                                            <div className="w-full h-full flex flex-col items-center justify-center text-orange-500 bg-orange-50">
+                                                                <Icon name="file-code" size={48} />
+                                                                <span className="mt-2 text-sm font-medium text-orange-700">HTML Document</span>
+                                                            </div>
+                                                        )}
+                                                        {content.type === 'file' && (
+                                                            <div className="w-full h-full flex flex-col items-center justify-center text-blue-500 bg-blue-50">
+                                                                <Icon name="file" size={48} />
+                                                                <span className="mt-2 text-sm font-medium text-blue-700 font-mono text-center px-4 truncate w-full">
+                                                                    .{content.name.split('.').pop()?.toUpperCase() || 'FILE'}
+                                                                </span>
+                                                            </div>
+                                                        )}
+
+                                                        {/* Hover Actions Overlay */}
+                                                        <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3 backdrop-blur-[2px]">
+                                                            <button 
+                                                                onClick={() => setPreviewItem(content)}
+                                                                className="p-2 bg-white text-slate-800 rounded-full hover:bg-blue-50 hover:text-blue-600 transition-colors shadow-sm"
+                                                                title="Full Screen View"
+                                                            >
+                                                                <Icon name="maximize-2" size={20} />
+                                                            </button>
+                                                            <a 
+                                                                href={content.type === 'note' ? `data:text/html;charset=utf-8,${encodeURIComponent(content.data)}` : content.data} 
+                                                                download={content.type === 'note' ? `${content.name}.html` : content.name}
+                                                                className="p-2 bg-white text-slate-800 rounded-full hover:bg-blue-50 hover:text-blue-600 transition-colors shadow-sm flex items-center justify-center"
+                                                                title="Download File"
+                                                            >
+                                                                <Icon name="download" size={20} />
+                                                            </a>
+                                                            <button 
+                                                                onClick={() => deleteContent(selectedSkill.id, content.id)}
+                                                                className="p-2 bg-white text-slate-800 rounded-full hover:bg-red-50 hover:text-red-600 transition-colors shadow-sm"
+                                                                title="Delete"
+                                                            >
+                                                                <Icon name="trash-2" size={20} />
+                                                            </button>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Info Area */}
+                                                    <div className="p-4 bg-white flex-1 flex flex-col justify-between">
+                                                        <div>
+                                                            <p className="text-sm font-semibold text-slate-800 truncate" title={content.name}>
+                                                                {content.name}
+                                                            </p>
+                                                            <p className="text-xs text-slate-500 mt-1 flex items-center gap-2">
+                                                                <span>{new Date(content.timestamp).toLocaleDateString()}</span>
+                                                                <span>•</span>
+                                                                <span>{formatBytes(content.size)}</span>
+                                                            </p>
+                                                        </div>
+                                                        {content.type === 'audio' && (
+                                                            <div className="mt-3">
+                                                                <audio controls src={content.data} className="w-full h-8" />
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="h-full flex flex-col items-center justify-center bg-slate-50 text-slate-400">
+                                <Icon name="check-circle-2" size={64} className="text-slate-200 mb-4" />
+                                <h2 className="text-xl font-medium text-slate-600">Select or create a skill</h2>
+                                <p className="text-sm mt-2 max-w-sm text-center">
+                                    Choose a clinical examination from the sidebar to manage its reference materials and notes.
+                                </p>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Full Screen Preview Modal */}
+                    {previewItem && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/90 backdrop-blur-sm p-4 md:p-8 animate-in">
+                            <div className="bg-white w-full h-full max-w-6xl rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+                                <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50 shrink-0">
+                                    <div className="flex items-center gap-3">
+                                        <div className="bg-slate-200 text-slate-600 p-2 rounded-lg">
+                                            {previewItem.type === 'html' ? <Icon name="file-code" size={20} /> :
+                                             previewItem.type === 'image' ? <Icon name="image" size={20} /> :
+                                             previewItem.type === 'note' ? <Icon name="pen-line" size={20} /> :
+                                             previewItem.type === 'audio' ? <Icon name="music" size={20} /> : <Icon name="file" size={20} />}
+                                        </div>
+                                        <div>
+                                            <h3 className="font-bold text-slate-800">{previewItem.name}</h3>
+                                            <p className="text-xs text-slate-500">
+                                                {previewItem.type === 'html' ? 'HTML Preview (Scripts Sandboxed)' : 'Full Screen View'}
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <a 
+                                            href={previewItem.type === 'note' ? `data:text/html;charset=utf-8,${encodeURIComponent(previewItem.data)}` : previewItem.data} 
+                                            download={previewItem.type === 'note' ? `${previewItem.name}.html` : previewItem.name}
+                                            className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium hover:bg-slate-50 flex items-center gap-2"
+                                        >
+                                            <Icon name="download" size={16} /> Download
+                                        </a>
+                                        <button 
+                                            onClick={() => setPreviewItem(null)}
+                                            className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-200 rounded-lg transition-colors"
+                                        >
+                                            <Icon name="x" size={24} />
+                                        </button>
+                                    </div>
+                                </div>
+                                
+                                <div className="flex-1 bg-slate-50 relative overflow-auto flex justify-center items-center p-4 md:p-8 custom-scrollbar">
+                                    {previewItem.type === 'html' && (
+                                        <iframe 
+                                            src={previewItem.data} 
+                                            className="absolute inset-0 w-full h-full border-0 bg-white"
+                                            sandbox="" 
+                                            title="HTML Preview"
+                                        />
+                                    )}
+                                    {previewItem.type === 'image' && (
+                                        <img src={previewItem.data} alt={previewItem.name} className="max-w-full max-h-full object-contain drop-shadow-md rounded-lg" />
+                                    )}
+                                    {previewItem.type === 'note' && (
+                                        <div 
+                                            className="w-full min-h-full bg-white p-8 md:p-12 max-w-4xl mx-auto shadow-sm text-slate-800 font-sans leading-relaxed whitespace-pre-wrap [&_img]:max-w-full [&_img]:rounded-lg [&_img]:my-4 [&_img]:shadow-sm"
+                                            dangerouslySetInnerHTML={{ __html: previewItem.data }} 
+                                        />
+                                    )}
+                                    {previewItem.type === 'audio' && (
+                                        <div className="w-full max-w-md bg-white p-8 rounded-2xl shadow-sm border border-slate-100 text-center">
+                                            <Icon name="music" size={80} className="mx-auto text-purple-400 mb-8" />
+                                            <audio controls src={previewItem.data} className="w-full" autoPlay />
+                                        </div>
+                                    )}
+                                    {previewItem.type === 'file' && (
+                                        <div className="text-center bg-white p-12 rounded-2xl shadow-sm border border-slate-100 max-w-md w-full">
+                                            <Icon name="file" size={80} className="mx-auto text-blue-400 mb-6" />
+                                            <p className="text-xl font-medium text-slate-800 mb-2">Preview not available</p>
+                                            <p className="text-slate-500 mb-6">No visual preview is available for this file type.</p>
+                                            <a 
+                                                href={previewItem.data} 
+                                                download={previewItem.name}
+                                                className="inline-flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium"
+                                            >
+                                                <Icon name="download" size={20} /> Download File
+                                            </a>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js')
+            .then(reg => console.log('Service Worker Registered Successfully!'))
+            .catch(err => console.log('Service Worker Registration Failed:', err));
+        });
+      }
+    </script>
+</body>
+</html>
